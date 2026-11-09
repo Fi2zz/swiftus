@@ -184,9 +184,18 @@ public struct LlmRequest: Sendable {
     /// 工具 schema 列表（`{name, description, parameters}` 白名单三键）。
     public var tools: [JSONValue]?
 
-    public init(messages: [LlmMessage], options: [String: JSONValue]? = nil, tools: [JSONValue]? = nil) {
+    /// 额外的 HTTP 请求头；同名时覆盖 provider 的默认头。
+    public var headers: [String: String]?
+
+    public init(
+        messages: [LlmMessage],
+        options: [String: JSONValue]? = nil,
+        tools: [JSONValue]? = nil,
+        headers: [String: String]? = nil
+    ) {
         self.messages = messages
         self.options = options
         self.tools = tools
+        self.headers = headers
     }
 }

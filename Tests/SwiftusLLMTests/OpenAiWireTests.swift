@@ -81,4 +81,24 @@ extension OpenAiProviderTests {
         try await credentials.update("ARK_API_KEY", "sk-ignored")
         #expect(provider.apiKey == "sk-new")
     }
+
+    @Test("LlmRequest.headers 到达 URLRequest，同名覆盖默认头")
+    func requestHeadersReachWire() async throws {
+        MockURLProtocol.setHandler { _ in
+            (httpOk(), sseBody([#"{"choices":[{"delta":{"content":"ok"}}]}"#, "[DONE]"]))
+        }
+        let provider = makeProvider()
+        _ = try await provider.chat(LlmRequest(
+            messages: [LlmMessage("user", "x")],
+            headers: [
+                "x-opencode-session": "conv-123",
+                "User-Agent": "Feral/0.1.0",
+            ]
+        ))
+
+        let captured = try #require(MockURLProtocol.requests.first)
+        #expect(captured.request.value(forHTTPHeaderField: "x-opencode-session") == "conv-123")
+        #expect(captured.request.value(forHTTPHeaderField: "User-Agent") == "Feral/0.1.0")
+        #expect(captured.request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+    }
 }

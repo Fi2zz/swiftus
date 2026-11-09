@@ -143,6 +143,10 @@ public final class OpenAiCompatibleProvider: LlmProvider {
         for (field, value) in headers {
             urlRequest.setValue(value, forHTTPHeaderField: field)
         }
+        // 每次请求自带的头后设，同名时覆盖上面的默认头。
+        for (field, value) in request.headers ?? [:] {
+            urlRequest.setValue(value, forHTTPHeaderField: field)
+        }
         urlRequest.httpBody = try buildBody(request).jsonData()
         return urlRequest
     }

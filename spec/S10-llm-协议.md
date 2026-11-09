@@ -7,6 +7,7 @@
 
 - OpenAI 兼容双形态：`chat` → `{baseUrl}/chat/completions`（消息用 `messages`）；`responses` → `{baseUrl}/responses`（消息用 `input`，并显式 `store: false`，避免敏感原文留存服务端）。
 - 请求头：`Content-Type: application/json`、`Authorization: Bearer {apiKey}`、`User-Agent`（可伪装成其他 harness 客户端）。
+  调用方还可经 `LlmRequest.headers` 追加每次请求自己的头（如 `x-opencode-session` 会话标识）；同名时覆盖上面三项默认头。
 
 ## 2. 消息模型（LlmMessage）
 
