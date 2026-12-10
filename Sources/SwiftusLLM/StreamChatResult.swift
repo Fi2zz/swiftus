@@ -26,6 +26,10 @@ public func streamChatResult(
             done = terminal
         }
     }
+    // 消费端取消时 AsyncThrowingStream 会正常结束迭代，而不是抛错；这里必须
+    // 显式检查，否则「首个事件前取消」会被当成空流去回退 chat()（OpenAI
+    // provider 的 chat 又走 streamChatResult，会无限递归）。
+    try Task.checkCancellation()
     // provider 的 chatStream 是空实现（如只实现 chat 的测试替身）：回退非流式调用。
     guard sawEvent else {
         return try await provider.chat(request)

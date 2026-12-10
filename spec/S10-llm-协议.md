@@ -36,7 +36,7 @@
 - 流式事件三类：`textDelta`（正文增量）、`reasoningDelta`（思考增量）、`done`（终态，一次）。
 - `done` 携带：`usage`（累计用量）、`finishReason`、`toolCalls`（工具参数以 JSON 分片到达，**终态一次性给出**）、`provider`、`model`。
 - `streamChatResult` 累积 text / reasoning，从 done 取 toolCalls / usage / model / finishReason；`onEvent` 逐事件透传给宿主（实时渲染）。因此 `chat()` 返回的 `LlmResult.finishReason` 与流终态一致（`stop` / `length` / `content_filter` 等），上层据此区分正常完成与截断。
-- **空流回退**：provider 的 chatStream 一个事件都未产出（如只实现 chat 的测试替身），回退直接调 `chat()`，行为一致。
+- **空流回退**：provider 的 chatStream 一个事件都未产出（如只实现 chat 的测试替身），回退直接调 `chat()`，行为一致。**消费端已取消时不回退**：`streamChatResult` 显式检查取消并抛 `CancellationError`，避免把「取消导致的空流」误判成空实现（OpenAI provider 的 `chat()` 又走 `streamChatResult`，会递归）。
 
 ## 6. SSE 解析
 

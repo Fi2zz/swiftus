@@ -134,4 +134,19 @@ struct StreamChatResultTests {
         let result = try await streamChatResult(provider, sampleRequest())
         #expect(result.content == "直连")
     }
+
+    @Test("首个事件前取消：抛 CancellationError，不回退 chat")
+    func cancelBeforeFirstEventDoesNotFallback() async throws {
+        let provider = ScriptedProvider(name: "p")
+        provider.streamHandler = { _, _ in try await Task.sleep(for: .seconds(30)) }
+        provider.chatHandler = { _ in LlmResult(content: "直连", provider: "p", model: "m") }
+
+        let running = Task { try await streamChatResult(provider, sampleRequest()) }
+        try await Task.sleep(for: .milliseconds(50))
+        running.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            try await running.value
+        }
+    }
 }
