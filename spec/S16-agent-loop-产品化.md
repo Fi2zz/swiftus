@@ -289,4 +289,5 @@ Agent Loop 里替模型跑一次「只允许 plan_write」的规划轮：
 - `Plan` / `PlanStep` 为 Sendable struct，JSON 形状经 `jsonValue` / `init(jsonValue:)` 往返；
 - `ReflectionDecision.parse` 的正则用 Swift Regex（大小写不敏感）；
 - `Reflector` / 路由 existential 均为 `@ContextTreeActor`；`RouteDecision` 为带关联值 enum；
-- AgentLoop.Config 增补 `planning` / `reflector` / `router`；`buildSystemText` 的 `SystemTextInput` 增补计划段（planSection）。
+- AgentLoop.Config 增补 `planning` / `reflector` / `router`；`buildSystemText` 的 `SystemTextInput` 增补计划段（planSection）；
+- `AgentCancel.race` 记录在途工作任务，`cancel()` 时先 `Task.cancel()` 再以 `AgentCancelled` 结束等待；模型请求据此经 `chatStream` 的 `onTermination` 真正关闭底层连接，工具执行也能观察协作式取消。

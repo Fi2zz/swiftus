@@ -180,6 +180,33 @@ struct AgentLoopTests {
         }
     }
 
+    @Test("取消会取消在途模型请求，而不只是停止等待")
+    func cancelsInFlightModelRequest() async throws {
+        let provider = ScriptedProvider([scriptedText("不该到达")])
+        provider.hang = true
+        let loop = AgentLoop(llm: provider, tools: ToolRegistry())
+        let cancel = AgentCancel()
+        let running = Task { try await loop.run("hi", cancel: cancel) }
+
+        try await waitFor { provider.chatStarted }
+        cancel.cancel()
+
+        await #expect(throws: AgentCancelled()) {
+            try await running.value
+        }
+        try await waitFor { provider.chatCancelled }
+    }
+
+    /// 有界等待，避免用固定 sleep 猜时序。
+    private func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("等待超时")
+    }
+
     @Test("provideAgentLoop：依赖 llm + tools，作为 agentLoop 服务提供")
     func provideAssembles() async throws {
         let ctx = Context.root()

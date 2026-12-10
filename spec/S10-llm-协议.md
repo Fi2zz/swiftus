@@ -70,6 +70,7 @@
 - 非 200：message 为响应 body，附 statusCode。
 - **200 但 Content-Type 不是 `text/event-stream`**（网关 / 代理回普通 JSON）：不再产出空 `.done`，抛 `LlmException`，statusCode 为 200，message 指明「期望 SSE、实际收到的类型」并附响应体摘要。
 - 缺 API Key：`缺少 API Key`；配置了凭据键时 `缺少 API Key（凭据键：{key} 未配置）`。
+- `LlmException` 实现 `LocalizedError`：`localizedDescription` 即 `message`，宿主通用错误展示层无需再 switch 具体类型。
 
 ## 11. FallbackLlm（顺序回退链）
 

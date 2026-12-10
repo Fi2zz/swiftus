@@ -1,3 +1,4 @@
+import Foundation
 import SwiftusCore
 
 /// OpenAI 兼容端点的请求形态（规格 S10 §1）。
@@ -175,6 +176,13 @@ public struct LlmException: Error, Equatable, Sendable {
 extension LlmException: CustomStringConvertible {
     public var description: String {
         "LlmException(\(provider), \(statusCode.map(String.init) ?? "nil")): \(message)"
+    }
+}
+
+extension LlmException: LocalizedError {
+    /// 宿主通用错误展示层（`localizedDescription`）直接拿到可读原因。
+    public var errorDescription: String? {
+        message
     }
 }
 

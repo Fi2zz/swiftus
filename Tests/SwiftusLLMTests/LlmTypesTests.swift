@@ -1,3 +1,4 @@
+import Foundation
 import SwiftusCore
 import SwiftusLLM
 import Testing
@@ -33,5 +34,11 @@ struct LlmTypesTests {
         let item = message.chatItem
         #expect(item["content"]?[0]?["type"] == .string("text"))
         #expect(item["content"]?[1]?["image_url"]?["url"] == .string("data:image/png;base64,AA=="))
+    }
+
+    @Test("LlmException 的 localizedDescription 返回可读 message")
+    func exceptionLocalizedDescription() {
+        let error = LlmException("ark", "缺少 API Key", statusCode: 401)
+        #expect(error.localizedDescription == "缺少 API Key")
     }
 }

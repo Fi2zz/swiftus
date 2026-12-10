@@ -23,6 +23,12 @@ struct CredentialsTests {
         #expect(pushed == ["k"])
     }
 
+    @Test("CredentialsException 的 localizedDescription 返回可读 message")
+    func exceptionLocalizedDescription() {
+        let error = CredentialsException(.missing, "缺少凭据 \"b\"。")
+        #expect(error.localizedDescription == "缺少凭据 \"b\"。")
+    }
+
     @Test("refreshSnapshot:只推送新增或变化,移除不推送")
     func refreshPushesChanged() {
         let snapshot = CredentialSnapshot()

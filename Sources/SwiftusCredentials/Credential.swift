@@ -65,6 +65,13 @@ extension CredentialsException: CustomStringConvertible {
     }
 }
 
+extension CredentialsException: LocalizedError {
+    /// 宿主通用错误展示层（`localizedDescription`）直接拿到可读原因。
+    public var errorDescription: String? {
+        message
+    }
+}
+
 /// 凭据来源类型（规格 S12 §3）。
 public enum CredentialsSource: String, Sendable {
     case env, file, memory, vault, aws
