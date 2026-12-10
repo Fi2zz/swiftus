@@ -126,7 +126,7 @@ public final class AgentLoop {
         if let memory = config.memory {
             try await memory.load()
         }
-        var state = TurnState(messages: initialMessages(userInput))
+        var state = TurnState(messages: initialMessages(userInput, images: images))
         try await planIfNeeded(state: &state, userInput: userInput)
         if let router = config.router {
             let routed = try await raceRoute(router, input: userInput, cancel: cancel)
@@ -287,10 +287,22 @@ public final class AgentLoop {
     }
 
     /// system 消息 + 历史窗口的消息序列。
-    private func initialMessages(_ userInput: String) -> [LlmMessage] {
+    ///
+    /// 有 Session 时用户消息已由 `appendUserEvent` 落盘，随事件一起还原；
+    /// 无 Session（临时对话）时没有事件可还原，必须把本次输入直接放进消息序列，
+    /// 否则模型只看到 system。
+    private func initialMessages(_ userInput: String, images: [LlmImage]) -> [LlmMessage] {
         var system = LlmMessage("system", systemText(userInput))
         system.cacheable = true
-        return [system] + deriveAgentMessages(recentAgentEvents(config.session, historyStart: historyStart))
+        var messages = [system] + deriveAgentMessages(
+            recentAgentEvents(config.session, historyStart: historyStart)
+        )
+        if config.session == nil {
+            var user = LlmMessage("user", userInput)
+            user.images = images
+            messages.append(user)
+        }
+        return messages
     }
 
     private func assistantMessage(_ result: LlmResult) -> LlmMessage {

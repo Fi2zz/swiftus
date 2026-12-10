@@ -42,6 +42,32 @@ extension OpenAiProviderTests {
         }
     }
 
+    @Test("200 + application/json：抛出明确 LlmException，而非静默空回答")
+    func nonSseJsonThrows() async {
+        let payload = #"{"choices":[{"message":{"role":"assistant","content":"hello"}}]}"#
+        MockURLProtocol.setHandler { _ in
+            let response = HTTPURLResponse(
+                url: URL(string: "https://mock.local")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json; charset=utf-8"]
+            )!
+            return (response, Data(payload.utf8))
+        }
+        let provider = makeProvider()
+        do {
+            _ = try await provider.chat(LlmRequest(messages: [LlmMessage("user", "x")]))
+            Issue.record("应当抛出非 SSE 响应错误")
+        } catch let error as LlmException {
+            #expect(error.statusCode == 200)
+            #expect(error.message.contains("text/event-stream"))
+            #expect(error.message.contains("application/json"))
+            #expect(error.message.contains("hello"))
+        } catch {
+            Issue.record("错误类型不对：\(error)")
+        }
+    }
+
     @Test("缺 API Key:消息含凭据键提示")
     func missingKey() async {
         let provider = OpenAiCompatibleProvider(

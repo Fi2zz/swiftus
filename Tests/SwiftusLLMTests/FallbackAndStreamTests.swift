@@ -111,6 +111,22 @@ struct StreamChatResultTests {
         #expect(seen == 4)
     }
 
+    @Test("done.finishReason 同时出现在流事件与累积结果")
+    func finishReasonCarried() async throws {
+        let provider = ScriptedProvider(name: "p")
+        provider.streamHandler = { _, continuation in
+            var done = LlmStreamDone()
+            done.finishReason = "length"
+            continuation.yield(.done(done))
+        }
+        var seenDone: LlmStreamDone?
+        let result = try await streamChatResult(provider, sampleRequest()) { event in
+            if case let .done(done) = event { seenDone = done }
+        }
+        #expect(seenDone?.finishReason == "length")
+        #expect(result.finishReason == "length")
+    }
+
     @Test("空流回退 chat()")
     func emptyStreamFallsBack() async throws {
         let provider = ScriptedProvider(name: "p")

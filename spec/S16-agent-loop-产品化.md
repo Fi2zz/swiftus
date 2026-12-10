@@ -279,7 +279,10 @@ Agent Loop 里替模型跑一次「只允许 plan_write」的规划轮：
 
 ## 11. 有意偏离
 
-（无。）
+- **无 Session 时保留用户输入（2026-12-10，BUG-4）**：
+  - Dart 行为：`session == nil` 时 `appendUserEvent` 直接返回，`initialMessages` 又只从 Session 事件日志还原，模型只收到 system，临时对话不可用。
+  - Swift 修正语义：无 Session 时在 `initialMessages` 末尾直接追加本次 user 消息（含 images），不依赖事件日志；有 Session 时仍由事件还原，避免重复。
+  - 理由：下游接入缺陷清单 BUG-4 指出「无 Session 模式答非所问且无错误」。golden fixtures `router-flow` / `telemetry-flow` 仍按 Dart 实际行为导出（少一条 user / `llm.request.messages` 少 1）；Swift 测试 runner 在比对时按本偏离做等价映射，待上游修复后重新导出 fixtures 并移除本条。
 
 ## Swiftus 实现注记
 

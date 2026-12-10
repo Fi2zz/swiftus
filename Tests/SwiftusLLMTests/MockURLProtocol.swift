@@ -82,7 +82,12 @@ func sseBody(_ frames: [String]) -> Data {
     Data(frames.map { "data: \($0)\n\n" }.joined().utf8)
 }
 
-/// 200 响应。
-func httpOk() -> HTTPURLResponse {
-    HTTPURLResponse(url: URL(string: "https://mock.local")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+/// 200 响应；默认声明 SSE（provider 现在会拒绝非 SSE 的 200）。
+func httpOk(contentType: String = "text/event-stream") -> HTTPURLResponse {
+    HTTPURLResponse(
+        url: URL(string: "https://mock.local")!,
+        statusCode: 200,
+        httpVersion: nil,
+        headerFields: ["Content-Type": contentType]
+    )!
 }

@@ -83,7 +83,9 @@ public final class OpenAiCompatibleProvider: LlmProvider {
 
     public func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
         AsyncThrowingStream { continuation in
-            Task { await driveStream(request, continuation: continuation) }
+            let task = Task { await driveStream(request, continuation: continuation) }
+            // 消费端终止（取消 / 提前 break）时同步取消生产端，让底层请求真正收手。
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
@@ -120,11 +122,13 @@ public final class OpenAiCompatibleProvider: LlmProvider {
             try await validateResponse(response, bytes: bytes)
             let state = StreamState()
             for try await payload in ssePayloads(bytes: bytes) {
+                try Task.checkCancellation()
                 guard let frame = decodeFrame(payload) else { continue }
                 for event in try frameEvents(frame, state: state) {
                     continuation.yield(event)
                 }
             }
+            try Task.checkCancellation()
             continuation.yield(.done(state.terminal(provider: name, model: model)))
             continuation.finish()
         } catch {
@@ -152,12 +156,30 @@ public final class OpenAiCompatibleProvider: LlmProvider {
     }
 
     private func validateResponse(_ response: URLResponse, bytes: URLSession.AsyncBytes) async throws {
-        guard let http = response as? HTTPURLResponse, http.statusCode != 200 else { return }
+        guard let http = response as? HTTPURLResponse else { return }
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased()
+        if http.statusCode == 200, contentType?.contains("text/event-stream") != true {
+            // 200 但内容不是 SSE（网关 / 代理常回普通 JSON）：明确报错，
+            // 不再产出空 done 让上层把静默失败当正常完成。
+            let body = String((try await collectBody(bytes)).prefix(512))
+            let actual = contentType ?? "未声明"
+            throw LlmException(
+                name,
+                "期望 SSE 响应（text/event-stream），实际收到 \(actual)：\(body)",
+                statusCode: http.statusCode
+            )
+        }
+        guard http.statusCode != 200 else { return }
+        let body = try await collectBody(bytes)
+        throw LlmException(name, body, statusCode: http.statusCode)
+    }
+
+    private func collectBody(_ bytes: URLSession.AsyncBytes) async throws -> String {
         var data = Data()
         for try await byte in bytes {
             data.append(byte)
         }
-        throw LlmException(name, String(decoding: data, as: UTF8.self), statusCode: http.statusCode)
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func mapTransportError(_ error: any Error) -> any Error {

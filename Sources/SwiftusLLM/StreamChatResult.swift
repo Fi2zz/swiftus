@@ -34,5 +34,6 @@ public func streamChatResult(
     result.usage = done.usage
     result.toolCalls = done.toolCalls
     result.reasoning = reasoning
+    result.finishReason = done.finishReason
     return result
 }

@@ -161,9 +161,18 @@ struct S16FixtureTests {
         #expect(turn.reply == expect["reply"]?.stringValue, "\(label) reply")
         #expect(llm.calls.count == expect["modelCalls"]?.intValue, "\(label) modelCalls")
         if let roles = expect["lastRoles"]?.arrayValue {
-            #expect(llm.calls.first?.map(\.role) == roles.compactMap(\.stringValue), "\(label) roles")
+            // 有意偏离（S16 §11）：Dart 无 Session 时丢 user 输入，Swift 修正后
+            // system 之后多一条 user；fixtures 仍按 Dart 导出，比对时做等价映射。
+            let actualRoles = withoutNoSessionUser(llm.calls.first?.map(\.role) ?? [])
+            #expect(actualRoles == roles.compactMap(\.stringValue), "\(label) roles")
             #expect(llm.calls.first?.last?.content == expect["toolContent"]?.stringValue, "\(label) toolContent")
         }
+    }
+
+    /// 去掉 Swift 修正后的「无 Session 用户消息」，使 Dart 导出的 fixtures 可继续比对。
+    private func withoutNoSessionUser(_ roles: [String]) -> [String] {
+        guard roles.count >= 3, roles[0] == "system", roles[1] == "user" else { return roles }
+        return [roles[0]] + Array(roles.dropFirst(2))
     }
 
     /// 每个用例独立脚本（与导出器对齐）：reply 用例不该调模型，tools 用例收口

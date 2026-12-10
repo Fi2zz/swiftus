@@ -30,7 +30,9 @@ public final class FallbackLlm: LlmProvider {
 
     public func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
         AsyncThrowingStream { continuation in
-            Task { await runFallback(request, continuation: continuation) }
+            let task = Task { await runFallback(request, continuation: continuation) }
+            // 同 OpenAiCompatibleProvider：消费端终止时取消生产端，并级联取消下游流。
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
@@ -46,13 +48,17 @@ public final class FallbackLlm: LlmProvider {
         for provider in providers {
             var emitted = false
             do {
+                try Task.checkCancellation()
                 for try await event in provider.chatStream(request) {
+                    try Task.checkCancellation()
                     emitted = true
                     continuation.yield(event)
                 }
                 continuation.finish()
                 return
             } catch {
+                // 已取消：外层流已终止，不再尝试后续提供商。
+                if Task.isCancelled { return }
                 guard !emitted else {
                     continuation.finish(throwing: error)
                     return

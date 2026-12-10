@@ -35,7 +35,7 @@
 - `chatStream` 产出流式事件；`chat`（非流式签名）实际也走流式端点，由 `streamChatResult` 把增量累积成一次结果——**思考过程不丢失**。
 - 流式事件三类：`textDelta`（正文增量）、`reasoningDelta`（思考增量）、`done`（终态，一次）。
 - `done` 携带：`usage`（累计用量）、`finishReason`、`toolCalls`（工具参数以 JSON 分片到达，**终态一次性给出**）、`provider`、`model`。
-- `streamChatResult` 累积 text / reasoning，从 done 取 toolCalls / usage / model；`onEvent` 逐事件透传给宿主（实时渲染）。
+- `streamChatResult` 累积 text / reasoning，从 done 取 toolCalls / usage / model / finishReason；`onEvent` 逐事件透传给宿主（实时渲染）。因此 `chat()` 返回的 `LlmResult.finishReason` 与流终态一致（`stop` / `length` / `content_filter` 等），上层据此区分正常完成与截断。
 - **空流回退**：provider 的 chatStream 一个事件都未产出（如只实现 chat 的测试替身），回退直接调 `chat()`，行为一致。
 
 ## 6. SSE 解析
@@ -68,6 +68,7 @@
 
 - 请求超时：`请求超时（{seconds}s）`；网络错误：`网络错误：{message}`。
 - 非 200：message 为响应 body，附 statusCode。
+- **200 但 Content-Type 不是 `text/event-stream`**（网关 / 代理回普通 JSON）：不再产出空 `.done`，抛 `LlmException`，statusCode 为 200，message 指明「期望 SSE、实际收到的类型」并附响应体摘要。
 - 缺 API Key：`缺少 API Key`；配置了凭据键时 `缺少 API Key（凭据键：{key} 未配置）`。
 
 ## 11. FallbackLlm（顺序回退链）
@@ -86,5 +87,6 @@
 
 - 动态 JSON（options / usage / 请求体）统一 `JSONValue`（方案书 §5.2）；请求体以 JSONValue 构建后 JSONSerialization 落笔。
 - HTTP 层 `package:http` → URLSession；SSE 用 URLSession bytes 的行序列跨块拼接（对应 §6 口径）。
+- `chatStream` 保存生产端 Task，并在流终止（消费端取消 / 提前 break）时 `onTermination` 取消它；SSE 折叠任务同样随流终止而取消，底层 URLSession 请求因此真正关闭。`FallbackLlm.chatStream` 做同样处理并级联取消当前下游流。
 - 超时用 URLRequest `timeoutInterval` 承载（Dart 是对 send 的整段 await 超时；URLSession 的请求超时口径略有差异，暂记，必要时改 Task 竞速）。
 - 凭据变更推送见 S12 注记（broadcast Stream → 域内同步监听列表）。

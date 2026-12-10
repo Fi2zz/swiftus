@@ -120,6 +120,10 @@ public struct LlmResult: Sendable, Equatable {
     /// 模型的思考过程（如 reasoning_content）；未输出时为空串。
     public var reasoning = ""
 
+    /// 流终态给出的结束原因（如 `stop` / `length` / `content_filter`）。
+    /// `chat()` 从流终态还原；`chatStream` 消费者直接读 `.done.finishReason`。
+    public var finishReason: String?
+
     public init(content: String, provider: String, model: String) {
         self.content = content
         self.provider = provider

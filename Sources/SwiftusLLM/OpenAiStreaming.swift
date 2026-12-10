@@ -91,7 +91,7 @@ func decodeFrame(_ payload: String) -> JSONValue? {
 /// 空行成帧、多行 data 拼接、注释行忽略、[DONE] 终止（终止前冲刷已攒帧）。
 func ssePayloads(bytes: URLSession.AsyncBytes) -> AsyncThrowingStream<String, Error> {
     AsyncThrowingStream { continuation in
-        Task {
+        let task = Task {
             do {
                 try await foldSseBytes(bytes: bytes, continuation: continuation)
                 continuation.finish()
@@ -99,6 +99,9 @@ func ssePayloads(bytes: URLSession.AsyncBytes) -> AsyncThrowingStream<String, Er
                 continuation.finish(throwing: error)
             }
         }
+        // 上游取消（或消费端提前终止）时取消折叠任务，避免 URLSession.AsyncBytes
+        // 继续把响应读到服务端结束。
+        continuation.onTermination = { _ in task.cancel() }
     }
 }
 

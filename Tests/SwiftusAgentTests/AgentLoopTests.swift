@@ -26,6 +26,18 @@ struct AgentLoopTests {
         #expect(provider.lastTools?.first?["name"] == .string("get_time"))
     }
 
+    @Test("无 Session 的临时对话：用户输入仍进入模型消息")
+    func userInputWithoutSession() async throws {
+        let provider = ScriptedProvider([scriptedText("4")])
+        let loop = AgentLoop(llm: provider, tools: ToolRegistry())
+
+        try await loop.run("2 + 2 等于几？")
+
+        let messages = try #require(provider.calls.first)
+        #expect(messages.contains { $0.role == "user" && $0.content == "2 + 2 等于几？" })
+        #expect(messages.filter { $0.role == "user" }.count == 1)
+    }
+
     @Test("工具调用闭环：执行工具并回填后收口")
     func toolCallRoundTrip() async throws {
         let provider = ScriptedProvider([

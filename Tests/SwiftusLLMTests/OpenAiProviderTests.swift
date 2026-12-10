@@ -51,6 +51,22 @@ struct OpenAiProviderTests {
         #expect(body["input"] == nil)
     }
 
+    @Test("chat 结果携带流终态的 finish_reason")
+    func chatCarriesFinishReason() async throws {
+        MockURLProtocol.setHandler { _ in
+            (httpOk(), sseBody([
+                #"{"choices":[{"delta":{"content":"半"}}]}"#,
+                #"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+                "[DONE]",
+            ]))
+        }
+        let provider = makeProvider()
+        let result = try await provider.chat(LlmRequest(messages: [LlmMessage("user", "x")]))
+
+        #expect(result.content == "半")
+        #expect(result.finishReason == "length")
+    }
+
     @Test("responses 形态:input 项映射与事件解析")
     func responsesEndToEnd() async throws {
         MockURLProtocol.setHandler { _ in

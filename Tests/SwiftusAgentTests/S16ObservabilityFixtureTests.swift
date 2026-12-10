@@ -49,9 +49,23 @@ struct S16ObservabilityFixtureTests {
             object["data"] = .object(data)
             return .object(object)
         }
-        #expect(actual == expectedStripped)
+        // 有意偏离（S16 §11）：Dart 无 Session 时丢 user 输入，Swift 修正后每次
+        // llm.request 多一条消息；fixtures 仍按 Dart 导出，比对时做等价映射。
+        #expect(actual == withNoSessionUserDeviation(expectedStripped))
         for event in telemetry.recent where event.data.keys.contains("ms") {
             #expect(event.data["ms"]?.intValue ?? -1 >= 0)
+        }
+    }
+
+    /// 把 Dart 导出的 llm.request 消息数补上 Swift 修正后多出的 user 消息。
+    private func withNoSessionUserDeviation(_ expected: [JSONValue]) -> [JSONValue] {
+        expected.map { entry in
+            guard var object = entry.objectValue,
+                  object["name"]?.stringValue == "llm.request" else { return entry }
+            var data = object["data"]?.objectValue ?? [:]
+            data["messages"] = .int(Int64((data["messages"]?.intValue ?? 0) + 1))
+            object["data"] = .object(data)
+            return .object(object)
         }
     }
 
