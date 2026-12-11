@@ -9,6 +9,8 @@ final class ScriptedProvider: LlmProvider {
     let script: [LlmResult]
     private(set) var calls: [[LlmMessage]] = []
     private(set) var lastTools: [JSONValue]?
+    /// 最近一次完整请求（GAP-1：断言 options / headers 到达模型）。
+    private(set) var lastRequest: LlmRequest?
 
     /// chat 挂起标记（取消竞速测试用）。
     var hang = false
@@ -37,6 +39,7 @@ final class ScriptedProvider: LlmProvider {
         }
         calls.append(request.messages)
         lastTools = request.tools
+        lastRequest = request
         let index = min(calls.count - 1, script.count - 1)
         return script[index]
     }

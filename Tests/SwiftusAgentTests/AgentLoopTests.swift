@@ -220,4 +220,89 @@ struct AgentLoopTests {
         #expect(try await loop.run("x").reply == "hi")
         ctx.dispose()
     }
+
+    @Test("Config 的 requestOptions / requestHeaders 到达模型请求")
+    func requestOptionsAndHeadersReachModel() async throws {
+        let provider = ScriptedProvider([scriptedText("ok")])
+        var config = AgentLoop.Config()
+        config.requestOptions = ["reasoning_effort": .string("high")]
+        config.requestHeaders = ["x-opencode-session": "s1"]
+        let loop = AgentLoop(llm: provider, tools: ToolRegistry(), config: config)
+
+        _ = try await loop.run("hi")
+
+        #expect(provider.lastRequest?.options == ["reasoning_effort": .string("high")])
+        #expect(provider.lastRequest?.headers == ["x-opencode-session": "s1"])
+    }
+
+    @Test("provideAgentLoop 透传 requestOptions / requestHeaders")
+    func provideAgentLoopForwardsRequestConfig() async throws {
+        let ctx = Context.root()
+        defer { ctx.dispose() }
+        let provider = ScriptedProvider([scriptedText("hi")])
+        _ = try ctx.provide(.llm, provider)
+        _ = try ctx.provide(.tools, ToolRegistry())
+
+        let loop = try provideAgentLoop(
+            ctx,
+            requestOptions: ["temperature": .double(0.2)],
+            requestHeaders: ["x-test": "1"]
+        )
+        _ = try await loop.run("x")
+
+        #expect(provider.lastRequest?.options == ["temperature": .double(0.2)])
+        #expect(provider.lastRequest?.headers == ["x-test": "1"])
+    }
+
+    @Test("onToolResult 在工具结果回填后触发")
+    func onToolResultFires() async throws {
+        let provider = ScriptedProvider([scriptedCall("c1", "get_time"), scriptedText("12:00")])
+        let registry = ToolRegistry()
+        _ = try registry.register(GetTimeTool())
+        var config = AgentLoop.Config()
+        var seen: [(String, String, Bool)] = []
+        config.onToolResult = { call, result in
+            seen.append((call.name, result.content, result.failed))
+        }
+        let loop = AgentLoop(llm: provider, tools: registry, config: config)
+
+        _ = try await loop.run("现在几点")
+
+        #expect(seen.count == 1)
+        #expect(seen.first?.0 == "get_time")
+        #expect(seen.first?.1 == "12:00")
+        #expect(seen.first?.2 == false)
+    }
+
+    @Test("压缩摘要请求携带 options / headers")
+    func compactionSummaryCarriesRequestConfig() async throws {
+        let provider = ScriptedProvider([scriptedText("摘要")])
+        _ = try await summarizeEvents(
+            provider,
+            [],
+            previous: "",
+            options: ["reasoning_effort": .string("low")],
+            headers: ["x-session": "s1"]
+        )
+
+        #expect(provider.lastRequest?.options == ["reasoning_effort": .string("low")])
+        #expect(provider.lastRequest?.headers == ["x-session": "s1"])
+    }
+
+    @Test("规划轮请求携带 options / headers")
+    func planningCarriesRequestConfig() async throws {
+        let session = try Session(id: "plan")
+        let provider = ScriptedProvider([scriptedText("计划已写")])
+        let registry = ToolRegistry()
+        _ = try registry.register(PlanTool(session: session))
+        var input = PlanningPhaseInput(llm: provider, tools: registry, session: session)
+        input.requestOptions = ["thinking": .object(["type": .string("enabled")])]
+        input.requestHeaders = ["x-plan": "1"]
+        var messages = [LlmMessage("system", "s"), LlmMessage("user", "u")]
+
+        _ = try await runPlanningPhase(input, messages: &messages, systemText: { "s" })
+
+        #expect(provider.lastRequest?.options == ["thinking": .object(["type": .string("enabled")])])
+        #expect(provider.lastRequest?.headers == ["x-plan": "1"])
+    }
 }

@@ -107,7 +107,9 @@ public let kCompactionSummaryPrompt = "请把下面这段对话压缩成简洁�
 public func summarizeEvents(
     _ llm: any LlmProvider,
     _ events: [SessionEvent],
-    previous: String
+    previous: String,
+    options: [String: JSONValue]? = nil,
+    headers: [String: String]? = nil
 ) async throws -> CompactionSummary {
     var buffer = ""
     if !previous.isEmpty {
@@ -117,7 +119,11 @@ public func summarizeEvents(
     for message in deriveAgentMessages(events) {
         buffer += "\(message.role): \(message.content)\n"
     }
-    let result = try await llm.chat(LlmRequest(messages: [LlmMessage("user", buffer)]))
+    let result = try await llm.chat(LlmRequest(
+        messages: [LlmMessage("user", buffer)],
+        options: options,
+        headers: headers
+    ))
     return CompactionSummary(
         result.content.trimmingCharacters(in: .whitespacesAndNewlines),
         provider: result.provider,
@@ -150,11 +156,13 @@ public func compactSession(
     session: Session?,
     compactor: (any CompactionEngine)?,
     llm: any LlmProvider,
-    historyStart: Int
+    historyStart: Int,
+    options: [String: JSONValue]? = nil,
+    headers: [String: String]? = nil
 ) async throws -> Int {
     guard let compactor, let session else { return historyStart }
     let result = try await compactor.compactIfNeeded(session) { events, previous in
-        try await summarizeEvents(llm, events, previous: previous)
+        try await summarizeEvents(llm, events, previous: previous, options: options, headers: headers)
     }
     return result?.compacted ?? historyStart
 }

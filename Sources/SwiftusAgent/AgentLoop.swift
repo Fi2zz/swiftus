@@ -36,6 +36,12 @@ public final class AgentLoop {
         public var onEvent: (@ContextTreeActor (String, [String: JSONValue]) -> Void)?
         /// 流式增量回调：模型每产出一个事件即透传给宿主；nil 不透传。
         public var onStream: (@ContextTreeActor (LlmStreamEvent) -> Void)?
+        /// 每次模型请求的顶层选项（如 reasoning_effort / thinking），并入请求体。
+        public var requestOptions: [String: JSONValue]?
+        /// 每次模型请求追加的 HTTP 头（如 x-opencode-session）；同名覆盖 provider 默认头。
+        public var requestHeaders: [String: String]?
+        /// 工具结果回填时的观察口（子 Agent 实时过程等）；nil 不回调。
+        public var onToolResult: (@ContextTreeActor (LlmToolCall, ToolResult) -> Void)?
 
         public init() {}
     }
@@ -180,6 +186,7 @@ public final class AgentLoop {
             state.messages.append(.toolResult(call.id, outcome.content))
             try appendToolResultEvent(config.session, call: call, outcome: outcome)
             state.steps.append(AgentStep(call: call, result: outcome))
+            config.onToolResult?(call, outcome)
         }
     }
 
@@ -195,6 +202,7 @@ public final class AgentLoop {
             state.messages.append(.toolResult(call.id, outcome.content))
             try appendToolResultEvent(config.session, call: call, outcome: outcome)
             state.steps.append(AgentStep(call: call, result: outcome))
+            config.onToolResult?(call, outcome)
         }
     }
 
@@ -213,7 +221,9 @@ public final class AgentLoop {
 
     private func planningPhase(state: inout TurnState, userInput: String) async throws {
         guard let session = config.session else { return }
-        let input = PlanningPhaseInput(llm: llm, tools: tools, session: session)
+        var input = PlanningPhaseInput(llm: llm, tools: tools, session: session)
+        input.requestOptions = config.requestOptions
+        input.requestHeaders = config.requestHeaders
         try await runPlanningPhase(input, messages: &state.messages, systemText: { self.systemText(userInput) })
     }
 
@@ -258,7 +268,12 @@ public final class AgentLoop {
 
     /// 调一次模型：需要实时透传时走流式端点，否则非流式 chat（行为与纯 chat 一致）。
     private func callModel(messages: [LlmMessage], cancel: AgentCancel?) async throws -> LlmResult {
-        let request = LlmRequest(messages: messages, tools: tools.describe())
+        let request = LlmRequest(
+            messages: messages,
+            options: config.requestOptions,
+            tools: tools.describe(),
+            headers: config.requestHeaders
+        )
         let work: @ContextTreeActor () async throws -> LlmResult = { [llm, onStream = config.onStream] in
             if let onStream {
                 return try await streamChatResult(llm, request, onEvent: onStream)
@@ -317,7 +332,9 @@ public final class AgentLoop {
             session: session,
             compactor: compactor,
             llm: llm,
-            historyStart: historyStart
+            historyStart: historyStart,
+            options: config.requestOptions,
+            headers: config.requestHeaders
         )
     }
 

@@ -20,7 +20,10 @@ public func provideAgentLoop(
     _ ctx: Context,
     session: Session? = nil,
     maxSteps: Int = 8,
-    onStream: (@ContextTreeActor (LlmStreamEvent) -> Void)? = nil
+    onStream: (@ContextTreeActor (LlmStreamEvent) -> Void)? = nil,
+    requestOptions: [String: JSONValue]? = nil,
+    requestHeaders: [String: String]? = nil,
+    onToolResult: (@ContextTreeActor (LlmToolCall, ToolResult) -> Void)? = nil
 ) throws -> AgentLoop {
     let llm = try ctx.require(.llm)
     let tools = try ctx.require(.tools)
@@ -33,6 +36,9 @@ public func provideAgentLoop(
     config.router = ctx.get(.router)
     config.maxSteps = maxSteps
     config.onStream = onStream
+    config.requestOptions = requestOptions
+    config.requestHeaders = requestHeaders
+    config.onToolResult = onToolResult
     let telemetry = ctx.get(.telemetry)
     let effectiveLlm = composeLlm(
         llm,

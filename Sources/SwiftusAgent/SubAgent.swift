@@ -55,6 +55,10 @@ public final class SpawnAgentTool: Tool {
     public let subAgentPrompt: String
     /// 子 Agent 的 system prompt 注册表；缺省不用（隔离）。
     public let systemPrompt: SystemPrompt?
+    /// 子 Agent 模型请求的顶层选项（继承宿主配置）。
+    public let requestOptions: [String: JSONValue]?
+    /// 子 Agent 模型请求追加的 HTTP 头（继承宿主配置）。
+    public let requestHeaders: [String: String]?
 
     private var seq = 0
 
@@ -65,7 +69,9 @@ public final class SpawnAgentTool: Tool {
         defaultTools: [String]? = nil,
         maxRounds: Int = 8,
         subAgentPrompt: String = kDefaultSubAgentPrompt,
-        systemPrompt: SystemPrompt? = nil
+        systemPrompt: SystemPrompt? = nil,
+        requestOptions: [String: JSONValue]? = nil,
+        requestHeaders: [String: String]? = nil
     ) {
         self.host = host
         self.llm = llm
@@ -74,6 +80,8 @@ public final class SpawnAgentTool: Tool {
         self.maxRounds = maxRounds
         self.subAgentPrompt = subAgentPrompt
         self.systemPrompt = systemPrompt
+        self.requestOptions = requestOptions
+        self.requestHeaders = requestHeaders
     }
 
     public let name = "spawn_agent"
@@ -115,6 +123,8 @@ public final class SpawnAgentTool: Tool {
             config.systemPrompt = systemPrompt
             config.defaultSystemPrompt = subAgentPrompt
             config.maxSteps = maxRounds
+            config.requestOptions = requestOptions
+            config.requestHeaders = requestHeaders
             let turn = try await AgentLoop(llm: llm, tools: childTools, config: config).run(task)
             return SubAgentResult(
                 status: "success",
@@ -161,6 +171,10 @@ public struct SpawnAgentConfig {
     public var subAgentPrompt = kDefaultSubAgentPrompt
     /// 子 Agent system prompt 注册表。
     public var systemPrompt: SystemPrompt?
+    /// 子 Agent 模型请求的顶层选项（继承宿主配置）。
+    public var requestOptions: [String: JSONValue]?
+    /// 子 Agent 模型请求追加的 HTTP 头（继承宿主配置）。
+    public var requestHeaders: [String: String]?
 
     public init() {}
 }
@@ -180,7 +194,9 @@ public func provideSpawnAgent(
         defaultTools: config.defaultTools,
         maxRounds: config.maxRounds,
         subAgentPrompt: config.subAgentPrompt,
-        systemPrompt: config.systemPrompt
+        systemPrompt: config.systemPrompt,
+        requestOptions: config.requestOptions,
+        requestHeaders: config.requestHeaders
     )
     try ctx.effect { try registry.register(tool) }
     return tool

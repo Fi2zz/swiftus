@@ -10,6 +10,10 @@ public struct PlanningPhaseInput {
     public var tools: ToolRegistry
     /// 绑定会话。
     public var session: Session
+    /// 规划请求的顶层选项（与主循环一致）。
+    public var requestOptions: [String: JSONValue]?
+    /// 规划请求追加的 HTTP 头（与主循环一致）。
+    public var requestHeaders: [String: String]?
 
     public init(llm: any LlmProvider, tools: ToolRegistry, session: Session) {
         self.llm = llm
@@ -35,7 +39,12 @@ public func runPlanningPhase(
         ),
     ]
     planningMessages.append(contentsOf: messages.dropFirst())
-    let result = try await input.llm.chat(LlmRequest(messages: planningMessages, tools: [schema]))
+    let result = try await input.llm.chat(LlmRequest(
+        messages: planningMessages,
+        options: input.requestOptions,
+        tools: [schema],
+        headers: input.requestHeaders
+    ))
     for call in result.toolCalls where call.name == kPlanToolName {
         _ = await input.tools.call(ToolCall(
             name: call.name,
