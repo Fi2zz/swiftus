@@ -31,6 +31,18 @@ public final class SessionLogLlmProvider: LlmProvider {
     }
 
     public func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, any Error> {
+        makeStream(request, lossless: false)
+    }
+
+    /// 无损流：记录逻辑不变，只把下游切换到 `chatStreamLossless`（GAP-6）。
+    public func chatStreamLossless(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, any Error> {
+        makeStream(request, lossless: true)
+    }
+
+    private func makeStream(
+        _ request: LlmRequest,
+        lossless: Bool
+    ) -> AsyncThrowingStream<LlmStreamEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -38,7 +50,10 @@ public final class SessionLogLlmProvider: LlmProvider {
                     try await assertModelVisible()
                     var text = ""
                     var terminal: LlmStreamDone?
-                    for try await event in inner.chatStream(request) {
+                    let stream = lossless
+                        ? inner.chatStreamLossless(request)
+                        : inner.chatStream(request)
+                    for try await event in stream {
                         if case let .textDelta(delta) = event { text += delta }
                         if case let .done(done) = event { terminal = done }
                         continuation.yield(event)

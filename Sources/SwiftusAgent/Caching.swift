@@ -138,6 +138,10 @@ public final class CachingLlmProvider: LlmProvider {
         inner.chatStream(request)
     }
 
+    public func chatStreamLossless(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, any Error> {
+        inner.chatStreamLossless(request)
+    }
+
     public func close() {
         inner.close()
     }

@@ -8,7 +8,34 @@ import SwiftusCore
 /// （AGENTS 坑 #10），默认后端就是这样做的。
 protocol KeychainBackend: Sendable {
     func loadAll(service: String, accessGroup: String?) async throws -> [String: Data]
-    func set(key: String, data: Data, service: String, accessGroup: String?) async throws
+    func set(
+        key: String,
+        data: Data,
+        service: String,
+        accessGroup: String?,
+        accessibility: KeychainAccessibility
+    ) async throws
+}
+
+/// Keychain 条目的可访问性（GAP-3；默认与 iOS 接入指南一致）。
+public enum KeychainAccessibility: Sendable {
+    /// 首次解锁后可读、仅本设备（推荐：后台刷新也能读，且不随备份迁移）。
+    case afterFirstUnlockThisDeviceOnly
+    /// 解锁后可读、仅本设备。
+    case whenUnlockedThisDeviceOnly
+    /// 解锁后可读（可随备份迁移）。
+    case whenUnlocked
+
+    var attribute: CFString {
+        switch self {
+        case .afterFirstUnlockThisDeviceOnly:
+            return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        case .whenUnlockedThisDeviceOnly:
+            return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        case .whenUnlocked:
+            return kSecAttrAccessibleWhenUnlocked
+        }
+    }
 }
 
 /// 基于 Security.framework 的默认 Keychain 后端（通用密码项）。
@@ -45,17 +72,27 @@ struct SecItemKeychainBackend: KeychainBackend {
         }
     }
 
-    func set(key: String, data: Data, service: String, accessGroup: String?) async throws {
+    func set(
+        key: String,
+        data: Data,
+        service: String,
+        accessGroup: String?,
+        accessibility: KeychainAccessibility
+    ) async throws {
         try await Self.run {
             var query = Self.baseQuery(service: service, accessGroup: accessGroup)
             query[kSecAttrAccount as String] = key
-            let attributes: [String: Any] = [kSecValueData as String: data]
+            let attributes: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: accessibility.attribute,
+            ]
             let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
             if updateStatus == errSecSuccess { return }
             guard updateStatus == errSecItemNotFound else { throw Self.error("写入", updateStatus) }
 
             var add = query
             add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = accessibility.attribute
             let addStatus = SecItemAdd(add as CFDictionary, nil)
             guard addStatus == errSecSuccess else { throw Self.error("写入", addStatus) }
         }
@@ -65,6 +102,8 @@ struct SecItemKeychainBackend: KeychainBackend {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            // macOS 上也走 iOS 同款 Data Protection Keychain（接入指南 §3 ③）。
+            kSecUseDataProtectionKeychain as String: true,
         ]
         if let accessGroup {
             query[kSecAttrAccessGroup as String] = accessGroup
@@ -102,18 +141,31 @@ public final class KeychainCredentialStore: WritableCredentialStore, Sendable {
     public let service: String
     /// Keychain access group；nil 表示不指定（需要共享组时由宿主传入）。
     public let accessGroup: String?
+    /// 条目可访问性；默认首次解锁后可读、仅本设备。
+    public let accessibility: KeychainAccessibility
 
     private let backend: any KeychainBackend
 
-    public init(service: String = "swiftus.credentials", accessGroup: String? = nil) {
+    public init(
+        service: String = "swiftus.credentials",
+        accessGroup: String? = nil,
+        accessibility: KeychainAccessibility = .afterFirstUnlockThisDeviceOnly
+    ) {
         self.service = service
         self.accessGroup = accessGroup
+        self.accessibility = accessibility
         backend = SecItemKeychainBackend()
     }
 
-    init(service: String, accessGroup: String?, backend: any KeychainBackend) {
+    init(
+        service: String,
+        accessGroup: String?,
+        accessibility: KeychainAccessibility = .afterFirstUnlockThisDeviceOnly,
+        backend: any KeychainBackend
+    ) {
         self.service = service
         self.accessGroup = accessGroup
+        self.accessibility = accessibility
         self.backend = backend
     }
 
@@ -130,7 +182,8 @@ public final class KeychainCredentialStore: WritableCredentialStore, Sendable {
             key: credential.key,
             data: data,
             service: service,
-            accessGroup: accessGroup
+            accessGroup: accessGroup,
+            accessibility: accessibility
         )
     }
 

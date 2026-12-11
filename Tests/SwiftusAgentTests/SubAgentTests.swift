@@ -72,6 +72,38 @@ struct SubAgentTests {
         #expect(deltas.first?.1 == "子")
     }
 
+    @Test("并发子 Agent 的流式增量按 id 归属")
+    func concurrentStreamDeltasAreAttributed() async throws {
+        let ctx = Context.root()
+        defer { ctx.dispose() }
+        var started: [String: String] = [:]
+        var deltas: [(String, String)] = []
+        let spawner = SpawnAgentTool(
+            host: ctx,
+            llm: EchoTaskProvider(),
+            tools: ToolRegistry(),
+            hooks: SubAgentHooks(
+                onEvent: { event in
+                    if case let .started(id, task) = event { started[id] = task }
+                },
+                onStream: { id, event in
+                    if case let .textDelta(text) = event { deltas.append((id, text)) }
+                }
+            )
+        )
+        let first = Task { try? await spawner.run(task: "甲", allowed: [], maxRounds: 1) }
+        let second = Task { try? await spawner.run(task: "乙", allowed: [], maxRounds: 1) }
+        _ = try #require(await first.value)
+        _ = try #require(await second.value)
+
+        #expect(started.count == 2)
+        #expect(Set(started.values) == ["甲", "乙"])
+        #expect(deltas.count == 2)
+        for (id, text) in deltas {
+            #expect(started[id] == text)
+        }
+    }
+
     @Test("cancel(id:) 停止子 Agent 的模型请求")
     func cancelByIdStopsChild() async throws {
         let ctx = Context.root()
@@ -87,7 +119,9 @@ struct SubAgentTests {
         )
         let running = Task { try? await spawner.run(task: "等", allowed: [], maxRounds: 2) }
 
-        try await waitFor { !events.compactMap(\.startedID).isEmpty }
+        // 等模型请求真正开始再取消：只等 .started 会撞上 AgentLoop 建立
+        // cancel race 之前的窗口，取消落空后 chatCancelled 永远不置位。
+        try await waitFor { provider.chatStarted }
         let id = try #require(events.compactMap(\.startedID).first)
         #expect(spawner.cancel(id: id))
         let result = try #require(await running.value)
@@ -165,6 +199,28 @@ private final class DeltaProvider: LlmProvider {
             done.provider = name
             done.model = "m"
             continuation.yield(.textDelta("子"))
+            continuation.yield(.done(done))
+            continuation.finish()
+        }
+    }
+}
+
+/// 把请求里的用户任务原样作为正文增量返回，用于并发归属断言。
+@ContextTreeActor
+private final class EchoTaskProvider: LlmProvider {
+    let name = "echo"
+
+    func chat(_ request: LlmRequest) async throws -> LlmResult {
+        LlmResult(content: "", provider: name, model: "m")
+    }
+
+    func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, any Error> {
+        let task = request.messages.last { $0.role == "user" }?.content ?? ""
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.textDelta(task))
+            var done = LlmStreamDone()
+            done.provider = name
+            done.model = "m"
             continuation.yield(.done(done))
             continuation.finish()
         }

@@ -144,46 +144,27 @@ final class ChatViewModel: ObservableObject {
 
 要点：装配（`init`）与所有业务调用都要跨进 `ContextTreeActor`（`try? await`）；往 MainActor 的属性写回时，**若 `Task` 是在 `@MainActor` 方法里创建的，闭包已继承 MainActor，再写 `await` 反而会告警**。
 
-### ③ 凭据：别硬编码 Key，Keychain 走可插拔来源
+### ③ 凭据：别硬编码 Key，Keychain 用内置来源
 
-包内**内置**来源只有 env / memory / file / vault / aws；**Keychain 不在其列**，但 S12 §7.5 留了可插拔端口——实现 `WritableCredentialStore`（`load` / `set` 两个方法）交给 `StoreCredentials` 适配器，快照 / 变更推送 / 周期刷新 / 只读策略都由适配器承担：
+包内**内置**来源已有 env / memory / file / vault / aws，以及 **`KeychainCredentialStore`**（GAP-3）。直接交给 `StoreCredentials` 适配器即可，快照 / 变更推送 / 周期刷新 / 只读策略都由适配器承担：
 
 ```swift
-import Security
 import SwiftusCredentials
 
-// 只实现 Keychain 的存取本身；S12 语义全在 StoreCredentials 里。
-struct KeychainStore: WritableCredentialStore {
-    let service = "com.example.app"
-    private let queue = DispatchQueue(label: "keychain")   // 阻塞系统调用放专用队列（AGENTS 坑 #10）
-
-    func load() async throws -> [String: Credential] {
-        try await withCheckedThrowingContinuation { cont in
-            queue.async {
-                // kSecClassGenericPassword + kSecAttrService + kSecMatchLimitAll + kSecReturnAttributes，
-                // 逐项再按 account 读 kSecValueData；query 一律带 kSecUseDataProtectionKeychain: true。
-                cont.resume(returning: [:])
-            }
-        }
-    }
-
-    func set(_ credential: Credential) async throws {
-        try await withCheckedThrowingContinuation { cont in
-            queue.async {
-                // SecItemUpdate(kSecClassGenericPassword/Service/Account, [kSecValueData: data])；
-                // errSecItemNotFound 时回退 SecItemAdd 并加 kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly。
-                cont.resume()
-            }
-        }
-    }
-}
-
-let credentials = StoreCredentials(store: KeychainStore())
-try await credentials.refresh()                       // 首次须显式拉取才入快照
-try await credentials.update("ARK_API_KEY", "sk-…")    // 先落 Keychain，再进快照
+let credentials = StoreCredentials(
+    store: KeychainCredentialStore(service: "com.example.app")
+)
+try await credentials.refresh()                     // 首次须显式拉取才入快照
+try await credentials.update("ARK_API_KEY", "sk-…")  // 先落 Keychain，再进快照
 ```
 
-要点：`kSecUseDataProtectionKeychain` 在 iOS 13+ / macOS 10.15+ 都可用，用了才走 iOS 同款 Data Protection Keychain（macOS 上用 legacy 钥匙串会招来各种访问控制怪象）。不想自己实现也可以继续用**文件来源**：把 `{"ARK_API_KEY": "sk-…"}` 写进 Application Support。
+要点：
+
+- 每个键一条 generic password，值是 JSON `{value, expiresAt}`；`update` 只改值并保留已有过期时间。
+- `SecItem*` 已在专用串行队列执行，宿主不要自己在协作线程上直接调 Security（AGENTS 坑 #10）。
+- 默认走 `kSecUseDataProtectionKeychain` + `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`；需要别的可访问性时传 `accessibility:`（如 `.whenUnlockedThisDeviceOnly`）。
+- 读写失败与载荷损坏统一为 `CredentialsException(code: .keychain)`，message 含操作与 `OSStatus`。
+- 只有需要完全自有存储时，才实现 `WritableCredentialStore` 的 `load` / `set` 再交给 `StoreCredentials`（见 S12 §7.5）。文件来源仍是可用选项：把 `{"ARK_API_KEY": "sk-…"}` 写进 Application Support。
 
 `OpenAiCompatibleProvider` 在构造期解析 Key，之后由**凭据变更推送就地轮换**（不重建 HTTP 客户端），所以 Key 更新无需重建 provider。
 
@@ -240,7 +221,7 @@ xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.0 -typecheck -swift-version
 
 ## 7. 已知缺口
 
-- **无内置 Keychain 凭据来源**，但 S12 §7.5 提供了可插拔端口：实现 `WritableCredentialStore` 即可接入（见 §3 ③），或用文件来源；
+- **Keychain 已内置**：用 `StoreCredentials(store: KeychainCredentialStore())`（见 §3 ③）；只有需要完全自有存储时才实现 `WritableCredentialStore`，或用文件来源；
 - **iOS 无 shell 后端**（整域只在 macOS）；**MCP 的 stdio 传输**同样只在 macOS（http / sse 在 iOS 可用）；
 - **沙箱约束**：fs / database 只能碰 Application Support / Documents（见 §4 ④）；
 - **无后台调度**：Schedule / Cron / Timer 是进程内前台语义，挂起即停、恢复补发（见 §4 ⑤）；需要后台准时性由宿主接 BGTaskScheduler / 本地通知；

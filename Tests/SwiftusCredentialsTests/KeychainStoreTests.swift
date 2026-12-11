@@ -89,7 +89,13 @@ private actor FakeKeychainBackend: KeychainBackend {
         values
     }
 
-    func set(key: String, data: Data, service: String, accessGroup: String?) async throws {
+    func set(
+        key: String,
+        data: Data,
+        service: String,
+        accessGroup: String?,
+        accessibility: KeychainAccessibility
+    ) async throws {
         values[key] = data
     }
 

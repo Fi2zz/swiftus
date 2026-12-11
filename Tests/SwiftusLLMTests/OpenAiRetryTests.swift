@@ -84,12 +84,22 @@ extension OpenAiProviderTests {
         }())
         let provider = OpenAiCompatibleProvider(config: config, session: session)
 
+        var sawDelta = false
         do {
-            _ = try await provider.chat(LlmRequest(messages: [LlmMessage("user", "x")]))
+            for try await event in provider.chatStream(
+                LlmRequest(messages: [LlmMessage("user", "x")])
+            ) {
+                if case .textDelta = event {
+                    sawDelta = true
+                    // 消费端已经看到增量；此时才让 mock 注入传输错误。
+                    FailAfterDeltaURLProtocol.failNow()
+                }
+            }
             Issue.record("应当抛出中途网络错误")
         } catch {
             // 预期：增量已产出，错误直接上抛。
         }
+        #expect(sawDelta)
         #expect(FailAfterDeltaURLProtocol.requestCount == 1)
     }
 
@@ -144,18 +154,43 @@ private actor RecordingRetryClock: LlmRetryClock {
 
 /// 先发一个 SSE 增量，再以网络错误中断；用于验证「已产出增量不重试」。
 private final class FailAfterDeltaURLProtocol: URLProtocol {
+    private static let lock = NSLock()
     nonisolated(unsafe) private static var count = 0
+    nonisolated(unsafe) private static var gate = DispatchSemaphore(value: 0)
+    private static let signalQueue = DispatchQueue(label: "test.fail-after-delta")
 
-    static var requestCount: Int { count }
+    static var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
 
-    static func reset() { count = 0 }
+    static func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        count = 0
+        gate = DispatchSemaphore(value: 0)
+    }
+
+    /// 由测试在消费端看到增量后调用，之后才注入传输错误。
+    static func failNow() {
+        lock.lock()
+        let gate = gate
+        lock.unlock()
+        gate.signal()
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.count += 1
+        let gate: DispatchSemaphore = {
+            Self.lock.lock()
+            defer { Self.lock.unlock() }
+            Self.count += 1
+            return Self.gate
+        }()
         guard let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
@@ -171,8 +206,9 @@ private final class FailAfterDeltaURLProtocol: URLProtocol {
             self,
             didLoad: Data(#"data: {"choices":[{"delta":{"content":"x"}}]}"#.utf8) + Data("\n\n".utf8)
         )
-        // 让增量先被消费端读到，再注入传输错误。
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        // 专用队列阻塞等待测试信号；不占协作线程池。
+        Self.signalQueue.async { [weak self] in
+            gate.wait()
             guard let self else { return }
             self.client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
         }
