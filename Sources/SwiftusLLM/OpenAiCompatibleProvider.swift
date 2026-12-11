@@ -30,6 +30,10 @@ public struct OpenAiConfig: Sendable {
     /// 退避等待缝；测试注入受控时钟。
     public var retryClock: any LlmRetryClock = TaskLlmRetryClock()
 
+    /// 公开 `chatStream` 的缓冲上限；nil 表示无界。
+    /// 只影响原始逐事件消费者；`chat()` / `streamChatResult` 走 lossless 路径。
+    public var streamBufferLimit: Int?
+
     public init(name: String, baseUrl: String, model: String) {
         self.name = name
         self.baseUrl = baseUrl
@@ -52,6 +56,7 @@ public final class OpenAiCompatibleProvider: LlmProvider {
     public let timeout: TimeInterval
     public let retryPolicy: RetryPolicy?
     public let retryClock: any LlmRetryClock
+    public let streamBufferLimit: Int?
 
     /// 当前 API Key；由凭据变更推送就地轮换。
     public private(set) var apiKey: String
@@ -69,6 +74,7 @@ public final class OpenAiCompatibleProvider: LlmProvider {
         timeout = config.timeout
         retryPolicy = config.retryPolicy
         retryClock = config.retryClock
+        streamBufferLimit = config.streamBufferLimit
         self.session = session
         apiKey = config.apiKey ?? credentials?.get(config.credentialKey)?.value ?? ""
         watchCredentials(credentials)
@@ -92,7 +98,19 @@ public final class OpenAiCompatibleProvider: LlmProvider {
     }
 
     public func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
+        makeStream(request, bufferLimit: streamBufferLimit)
+    }
+
+    /// 无损流：`chat()` / `streamChatResult` 专用，忽略背压上限。
+    public func chatStreamLossless(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        makeStream(request, bufferLimit: nil)
+    }
+
+    private func makeStream(
+        _ request: LlmRequest,
+        bufferLimit: Int?
+    ) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        AsyncThrowingStream(bufferingPolicy: streamBufferingPolicy(limit: bufferLimit)) { continuation in
             let task = Task { await driveStream(request, continuation: continuation) }
             // 消费端终止（取消 / 提前 break）时同步取消生产端，让底层请求真正收手。
             continuation.onTermination = { _ in task.cancel() }

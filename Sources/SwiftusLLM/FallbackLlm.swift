@@ -7,9 +7,12 @@ import SwiftusCore
 @ContextTreeActor
 public final class FallbackLlm: LlmProvider {
     public let providers: [any LlmProvider]
+    /// 公开 `chatStream` 的缓冲上限；nil 表示无界（GAP-6）。
+    public let bufferLimit: Int?
 
-    public init(_ providers: [any LlmProvider]) {
+    public init(_ providers: [any LlmProvider], bufferLimit: Int? = nil) {
         self.providers = providers
+        self.bufferLimit = bufferLimit
     }
 
     public var name: String {
@@ -31,8 +34,23 @@ public final class FallbackLlm: LlmProvider {
     }
 
     public func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task { await runFallback(request, continuation: continuation) }
+        makeStream(request, bufferLimit: bufferLimit, lossless: false)
+    }
+
+    /// 无损流：`chat()` / `streamChatResult` 专用，向下游透传 lossless 路径。
+    public func chatStreamLossless(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        makeStream(request, bufferLimit: nil, lossless: true)
+    }
+
+    private func makeStream(
+        _ request: LlmRequest,
+        bufferLimit: Int?,
+        lossless: Bool
+    ) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        AsyncThrowingStream(bufferingPolicy: streamBufferingPolicy(limit: bufferLimit)) { continuation in
+            let task = Task {
+                await runFallback(request, continuation: continuation, lossless: lossless)
+            }
             // 同 OpenAiCompatibleProvider：消费端终止时取消生产端，并级联取消下游流。
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -44,7 +62,8 @@ public final class FallbackLlm: LlmProvider {
 
     private func runFallback(
         _ request: LlmRequest,
-        continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation
+        continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation,
+        lossless: Bool
     ) async {
         var errors: [String] = []
         var rawErrors: [any Error] = []
@@ -52,7 +71,10 @@ public final class FallbackLlm: LlmProvider {
             var emitted = false
             do {
                 try Task.checkCancellation()
-                for try await event in provider.chatStream(request) {
+                let stream = lossless
+                    ? provider.chatStreamLossless(request)
+                    : provider.chatStream(request)
+                for try await event in stream {
                     try Task.checkCancellation()
                     emitted = true
                     continuation.yield(event)

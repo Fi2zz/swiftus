@@ -14,7 +14,7 @@ public func streamChatResult(
     var reasoning = ""
     var done = LlmStreamDone()
     var sawEvent = false
-    for try await event in provider.chatStream(request) {
+    for try await event in provider.chatStreamLossless(request) {
         sawEvent = true
         onEvent?(event)
         switch event {

@@ -1,6 +1,14 @@
 import Foundation
 import SwiftusCore
 
+/// 流式缓冲策略：nil / 非正数是无界，正数保留最新 n 条（GAP-6）。
+func streamBufferingPolicy(
+    limit: Int?
+) -> AsyncThrowingStream<LlmStreamEvent, Error>.Continuation.BufferingPolicy {
+    guard let limit, limit > 0 else { return .unbounded }
+    return .bufferingNewest(limit)
+}
+
 /// 流式累积状态：用量、结束原因与工具调用分片可能晚于增量到达，收尾统一产出。
 final class StreamState {
     var usage: [String: JSONValue] = [:]
