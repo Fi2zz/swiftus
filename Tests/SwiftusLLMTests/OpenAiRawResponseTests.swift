@@ -35,6 +35,25 @@ extension OpenAiProviderTests {
         #expect(conversationHeader?.value == "c9")
     }
 
+    @Test("chat() 在设置缓冲上限时仍收全增量")
+    func chatResultLosslessWhenLimitSet() async throws {
+        MockURLProtocol.setHandler { _ in
+            (httpOk(), sseBody([
+                #"{"choices":[{"delta":{"content":"1"}}]}"#,
+                #"{"choices":[{"delta":{"content":"2"}}]}"#,
+                #"{"choices":[{"delta":{"content":"3"}}]}"#,
+                "[DONE]",
+            ]))
+        }
+        let provider = makeProvider { config in
+            config.streamBufferLimit = 1
+        }
+
+        let result = try await provider.chat(LlmRequest(messages: [LlmMessage("user", "x")]))
+
+        #expect(result.content == "123")
+    }
+
     @Test("chatStream 的 done 也携带 rawResponse / responseHeaders")
     func streamDoneCarriesRawResponse() async throws {
         MockURLProtocol.setHandler { _ in
