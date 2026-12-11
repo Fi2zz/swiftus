@@ -7,8 +7,62 @@ import SwiftusLLM
 public let kDefaultSubAgentPrompt = "你是内部子助手，只完成交办的一件事。只依据工具返回的事实作答，禁止编造；"
     + "完成后直接给出结论简报（尽量简短），不要寒暄、不要反问用户。"
 
+/// 子 Agent 运行事件（GAP-2）：宿主据此做实时过程展示与归属。
+public enum SubAgentEvent: Sendable, Equatable {
+    /// 子 Agent 开始运行。
+    case started(id: String, task: String)
+    /// 单轮模型调用结束。
+    case round(id: String, step: Int, toolCalls: Int, contentLength: Int)
+    /// 正文增量。
+    case textDelta(id: String, text: String)
+    /// 思考增量。
+    case reasoningDelta(id: String, text: String)
+    /// 工具结果回填。
+    case toolResult(id: String, name: String, failed: Bool, content: String)
+    /// 成功收口。
+    case finished(id: String, result: SubAgentResult)
+    /// 非取消类失败。
+    case failed(id: String, message: String)
+    /// 被 `cancel(id:)` / `cancelAll()` / 父任务取消。
+    case cancelled(id: String)
+
+    /// 事件归属的子 Agent id。
+    public var id: String {
+        switch self {
+        case let .started(id, _), let .round(id, _, _, _), let .textDelta(id, _),
+             let .reasoningDelta(id, _), let .toolResult(id, _, _, _),
+             let .finished(id, _), let .failed(id, _), let .cancelled(id):
+            return id
+        }
+    }
+
+    /// started 事件携带的 id；其余事件为 nil。
+    public var startedID: String? {
+        guard case let .started(id, _) = self else { return nil }
+        return id
+    }
+}
+
+/// 子 Agent 运行钩子（GAP-2）；nil 表示不回调。
+public struct SubAgentHooks {
+    /// 结构化事件：started / round / text / tool / finished / failed / cancelled。
+    public var onEvent: (@ContextTreeActor (SubAgentEvent) -> Void)?
+    /// 原始流式事件，带子 Agent id（多子 Agent 并发时可归属）。
+    public var onStream: (@ContextTreeActor (String, LlmStreamEvent) -> Void)?
+
+    public init(
+        onEvent: (@ContextTreeActor (SubAgentEvent) -> Void)? = nil,
+        onStream: (@ContextTreeActor (String, LlmStreamEvent) -> Void)? = nil
+    ) {
+        self.onEvent = onEvent
+        self.onStream = onStream
+    }
+}
+
 /// 一次子 Agent 委托的结局。
 public struct SubAgentResult: Sendable, Equatable {
+    /// 本次运行标识（钩子事件与取消句柄共用）。
+    public let id: String
     /// 状态：success / failed。
     public let status: String
     /// 结论简报（成功）或失败说明。
@@ -18,7 +72,14 @@ public struct SubAgentResult: Sendable, Equatable {
     /// 子 Agent 用过的工具名（按序）。
     public let toolCalls: [String]
 
-    public init(status: String, output: String, rounds: Int = 0, toolCalls: [String] = []) {
+    public init(
+        id: String = "",
+        status: String,
+        output: String,
+        rounds: Int = 0,
+        toolCalls: [String] = []
+    ) {
+        self.id = id
         self.status = status
         self.output = output
         self.rounds = rounds
@@ -59,8 +120,12 @@ public final class SpawnAgentTool: Tool {
     public let requestOptions: [String: JSONValue]?
     /// 子 Agent 模型请求追加的 HTTP 头（继承宿主配置）。
     public let requestHeaders: [String: String]?
+    /// 子 Agent 运行钩子。
+    public let hooks: SubAgentHooks
 
     private var seq = 0
+    /// 在途子 Agent 的取消句柄（按 id）。
+    private var cancels: [String: AgentCancel] = [:]
 
     public init(
         host: Context,
@@ -71,7 +136,8 @@ public final class SpawnAgentTool: Tool {
         subAgentPrompt: String = kDefaultSubAgentPrompt,
         systemPrompt: SystemPrompt? = nil,
         requestOptions: [String: JSONValue]? = nil,
-        requestHeaders: [String: String]? = nil
+        requestHeaders: [String: String]? = nil,
+        hooks: SubAgentHooks = SubAgentHooks()
     ) {
         self.host = host
         self.llm = llm
@@ -82,6 +148,7 @@ public final class SpawnAgentTool: Tool {
         self.systemPrompt = systemPrompt
         self.requestOptions = requestOptions
         self.requestHeaders = requestHeaders
+        self.hooks = hooks
     }
 
     public let name = "spawn_agent"
@@ -104,20 +171,29 @@ public final class SpawnAgentTool: Tool {
     }
 
     /// 跑一次委托。子 Agent 的失败也收敛为 SubAgentResult（status=failed）。
+    ///
+    /// 取消有三条通道：`cancel(id:)` / `cancelAll()` 显式取消，以及外层任务
+    /// 取消（父轮 barge-in）经 `withTaskCancellationHandler` 级联。
     public func run(task: String, allowed: Set<String>, maxRounds: Int) async throws -> SubAgentResult {
         seq += 1
+        let id = "subagent-\(seq)-\(Int(Date().timeIntervalSince1970 * 1_000_000))"
+        let cancel = AgentCancel()
+        cancels[id] = cancel
+        defer { cancels.removeValue(forKey: id) }
+        hooks.onEvent?(.started(id: id, task: task))
+
         let childTools = ToolRegistry()
         for name in allowed {
             if let tool = tools.get(name) {
                 try childTools.register(tool)
             }
         }
-        let childSession = try Session(id: "subagent-\(seq)-\(Int(Date().timeIntervalSince1970 * 1_000_000))")
-        let child = host.plugin("subagent\(seq)") { ctx in
-            ctx.onDispose { childSession.close() }
-        }
-        defer { child.dispose() }
         do {
+            let childSession = try Session(id: id)
+            let child = host.plugin("subagent\(seq)") { ctx in
+                ctx.onDispose { childSession.close() }
+            }
+            defer { child.dispose() }
             var config = AgentLoop.Config()
             config.session = childSession
             config.systemPrompt = systemPrompt
@@ -125,15 +201,69 @@ public final class SpawnAgentTool: Tool {
             config.maxSteps = maxRounds
             config.requestOptions = requestOptions
             config.requestHeaders = requestHeaders
-            let turn = try await AgentLoop(llm: llm, tools: childTools, config: config).run(task)
-            return SubAgentResult(
+            config.onEvent = { [hooks] type, data in
+                guard type == "agent.round" else { return }
+                hooks.onEvent?(.round(
+                    id: id,
+                    step: Int(data["step"]?.intValue ?? 0),
+                    toolCalls: Int(data["toolCalls"]?.intValue ?? 0),
+                    contentLength: Int(data["contentLength"]?.intValue ?? 0)
+                ))
+            }
+            config.onStream = { [hooks] event in
+                hooks.onStream?(id, event)
+                switch event {
+                case let .textDelta(text):
+                    hooks.onEvent?(.textDelta(id: id, text: text))
+                case let .reasoningDelta(text):
+                    hooks.onEvent?(.reasoningDelta(id: id, text: text))
+                case .done:
+                    break
+                }
+            }
+            config.onToolResult = { [hooks] call, result in
+                hooks.onEvent?(.toolResult(
+                    id: id,
+                    name: call.name,
+                    failed: result.failed,
+                    content: result.content
+                ))
+            }
+            let turn = try await withTaskCancellationHandler {
+                try await AgentLoop(llm: llm, tools: childTools, config: config).run(task, cancel: cancel)
+            } onCancel: {
+                Task { @ContextTreeActor in cancel.cancel() }
+            }
+            let result = SubAgentResult(
+                id: id,
                 status: "success",
                 output: turn.reply,
                 rounds: turn.steps.count,
                 toolCalls: turn.steps.map { $0.call.name }
             )
+            hooks.onEvent?(.finished(id: id, result: result))
+            return result
+        } catch is AgentCancelled {
+            hooks.onEvent?(.cancelled(id: id))
+            return SubAgentResult(id: id, status: "failed", output: "子 Agent 已取消")
         } catch {
-            return SubAgentResult(status: "failed", output: "子 Agent 失败：\(error)")
+            hooks.onEvent?(.failed(id: id, message: "\(error)"))
+            return SubAgentResult(id: id, status: "failed", output: "子 Agent 失败：\(error)")
+        }
+    }
+
+    /// 取消指定子 Agent；不存在或已结束返回 false。
+    @discardableResult
+    public func cancel(id: String) -> Bool {
+        guard let cancel = cancels[id] else { return false }
+        cancel.cancel()
+        return true
+    }
+
+    /// 取消全部在途子 Agent。
+    public func cancelAll() {
+        for cancel in cancels.values {
+            cancel.cancel()
         }
     }
 
@@ -175,6 +305,8 @@ public struct SpawnAgentConfig {
     public var requestOptions: [String: JSONValue]?
     /// 子 Agent 模型请求追加的 HTTP 头（继承宿主配置）。
     public var requestHeaders: [String: String]?
+    /// 子 Agent 运行钩子。
+    public var hooks = SubAgentHooks()
 
     public init() {}
 }
@@ -196,7 +328,8 @@ public func provideSpawnAgent(
         subAgentPrompt: config.subAgentPrompt,
         systemPrompt: config.systemPrompt,
         requestOptions: config.requestOptions,
-        requestHeaders: config.requestHeaders
+        requestHeaders: config.requestHeaders,
+        hooks: config.hooks
     )
     try ctx.effect { try registry.register(tool) }
     return tool

@@ -16,8 +16,12 @@ final class ScriptedProvider: LlmProvider {
     var hang = false
     /// 挂起请求是否已开始，供取消用例做有界等待。
     private(set) var chatStarted = false
+    /// 挂起请求开始次数（多子 Agent 并发用例）。
+    private(set) var chatStarts = 0
     /// 挂起请求是否收到取消；只有取消真正传到 provider 才为 true。
     private(set) var chatCancelled = false
+    /// 挂起请求收到取消的次数（多子 Agent 并发用例）。
+    private(set) var chatCancels = 0
 
     init(_ script: [LlmResult]) {
         self.script = script
@@ -30,10 +34,12 @@ final class ScriptedProvider: LlmProvider {
     func chat(_ request: LlmRequest) async throws -> LlmResult {
         if hang {
             chatStarted = true
+            chatStarts += 1
             do {
                 try await Task.sleep(for: .seconds(30))
             } catch {
                 chatCancelled = true
+                chatCancels += 1
                 throw error
             }
         }
