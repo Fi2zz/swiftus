@@ -125,6 +125,13 @@ public struct LlmResult: Sendable, Equatable {
     /// `chat()` 从流终态还原；`chatStream` 消费者直接读 `.done.finishReason`。
     public var finishReason: String?
 
+    /// 原始响应聚合：各 SSE 帧顶层字段的浅合并（同名后帧覆盖）。
+    /// 供兼容层读取 `conversation_id` / `suggestions` / `quota` 等业务字段。
+    public var rawResponse: JSONValue?
+
+    /// 本次响应的 HTTP 头（键保留服务端大小写）。
+    public var responseHeaders: [String: String]?
+
     public init(content: String, provider: String, model: String) {
         self.content = content
         self.provider = provider
@@ -146,6 +153,12 @@ public struct LlmStreamDone: Sendable, Equatable {
 
     /// 产出该流的模型名；未知时为空串。
     public var model = ""
+
+    /// 原始响应聚合（帧顶层字段浅合并）。
+    public var rawResponse: JSONValue?
+
+    /// 本次响应的 HTTP 头。
+    public var responseHeaders: [String: String]?
 
     public init() {}
 }

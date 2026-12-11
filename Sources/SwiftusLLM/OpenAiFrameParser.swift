@@ -4,6 +4,8 @@ import SwiftusCore
 extension OpenAiCompatibleProvider {
     /// 单帧 → 事件列表；按形态分派。
     func frameEvents(_ frame: JSONValue, state: StreamState) throws -> [LlmStreamEvent] {
+        // 每帧先并入原始响应聚合（含未知业务字段），再做形态解析。
+        state.mergeRawFrame(frame)
         guard responsesStyle else { return chatFrameEvents(frame, state: state) }
         return try responsesFrameEvents(frame, state: state)
     }

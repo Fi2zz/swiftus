@@ -119,8 +119,9 @@ public final class OpenAiCompatibleProvider: LlmProvider {
         do {
             try requireKey()
             let (bytes, response) = try await session.bytes(for: buildUrlRequest(request))
-            try await validateResponse(response, bytes: bytes)
             let state = StreamState()
+            try await validateResponse(response, bytes: bytes)
+            state.responseHeaders = responseHeaders(from: response)
             for try await payload in ssePayloads(bytes: bytes) {
                 try Task.checkCancellation()
                 guard let frame = decodeFrame(payload) else { continue }
@@ -180,6 +181,16 @@ public final class OpenAiCompatibleProvider: LlmProvider {
             data.append(byte)
         }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// HTTP 响应头 → 字符串字典（键保留服务端大小写；GAP-4）。
+    private func responseHeaders(from response: URLResponse) -> [String: String]? {
+        guard let http = response as? HTTPURLResponse else { return nil }
+        var result: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            result[String(describing: key)] = String(describing: value)
+        }
+        return result
     }
 
     private func mapTransportError(_ error: any Error) -> any Error {

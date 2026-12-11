@@ -5,6 +5,10 @@ import SwiftusCore
 final class StreamState {
     var usage: [String: JSONValue] = [:]
     var finishReason: String?
+    /// 帧顶层字段浅合并（GAP-4：保留业务侧未知字段）。
+    var rawResponse: JSONValue?
+    /// 本次响应的 HTTP 头。
+    var responseHeaders: [String: String]?
 
     /// Chat Completions：按 tool_calls[].index 累积。
     private var chatBuilders: [ToolCallBuilder] = []
@@ -44,7 +48,22 @@ final class StreamState {
         done.toolCalls = buildToolCalls()
         done.provider = provider
         done.model = model
+        done.rawResponse = rawResponse
+        done.responseHeaders = responseHeaders
         return done
+    }
+
+    /// 把一帧的顶层字段并入原始响应聚合；非对象帧忽略，同名后帧覆盖。
+    func mergeRawFrame(_ frame: JSONValue) {
+        guard case let .object(object) = frame else { return }
+        var merged: [String: JSONValue] = [:]
+        if case let .object(existing)? = rawResponse {
+            merged = existing
+        }
+        for (key, value) in object {
+            merged[key] = value
+        }
+        rawResponse = .object(merged)
     }
 }
 
