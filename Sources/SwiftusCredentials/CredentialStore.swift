@@ -52,7 +52,9 @@ public final class StoreCredentials: Credentials {
         guard let writable = store as? any WritableCredentialStore else {
             throw CredentialsException(.readOnly, "该凭据来源是只读来源。")
         }
-        let credential = Credential(key: key, value: value)
+        // 轮换值保留已有过期时间：update(key, value) 只改值，不静默把
+        // 「有期限的凭据」变成永不过期。
+        let credential = Credential(key: key, value: value, expiresAt: snapshot.get(key)?.expiresAt)
         // 介质领先内存：写入失败则快照不变，错误原样抛出。
         try await writable.set(credential)
         snapshot.update(credential)

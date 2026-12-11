@@ -48,6 +48,8 @@ public struct CredentialsException: Error, Equatable {
         case awsNetwork = "aws-network"
         /// 来源载荷不可解析（Swift 侧新增码，见 S12 §2）。
         case invalidSource = "invalid-source"
+        /// Keychain 读写失败或载荷不可解析（Swift 侧扩展，见 S12 §7.5）。
+        case keychain
     }
 
     public let code: Code

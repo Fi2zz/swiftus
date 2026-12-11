@@ -23,7 +23,8 @@ public final class InMemoryCredentials: Credentials {
     }
 
     public func update(_ key: String, _ value: String) async throws {
-        snapshot.update(Credential(key: key, value: value))
+        // 与 StoreCredentials 同口径：只改值，保留已有过期时间。
+        snapshot.update(Credential(key: key, value: value, expiresAt: snapshot.get(key)?.expiresAt))
     }
 
     @discardableResult

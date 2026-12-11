@@ -71,6 +71,22 @@ struct StoreCredentialsTests {
         #expect(credentials.get("K") == nil)
     }
 
+    @Test("update 保留已有过期时间，不静默变成永不过期")
+    func updatePreservesExpiry() async throws {
+        let expiry = Date(timeIntervalSince1970: 2_000_000_000)
+        let store = MutableStore(values: [
+            "K": Credential(key: "K", value: "old", expiresAt: expiry),
+        ])
+        let credentials = StoreCredentials(store: store)
+        try await credentials.refresh()
+
+        try await credentials.update("K", "new")
+
+        #expect(credentials.get("K")?.value == "new")
+        #expect(credentials.get("K")?.expiresAt == expiry)
+        #expect(store.snapshot()["K"]?.expiresAt == expiry)
+    }
+
     @Test("refresh 只推送新增或变化项")
     func refreshPushesOnlyChanged() async throws {
         let store = MutableStore(values: [
