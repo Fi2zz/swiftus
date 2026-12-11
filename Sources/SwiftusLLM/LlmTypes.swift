@@ -179,10 +179,101 @@ public struct LlmException: Error, Equatable, Sendable {
     public let message: String
     public let statusCode: Int?
 
-    public init(_ provider: String, _ message: String, statusCode: Int? = nil) {
+    /// 服务端要求的下一次重试等待秒数（来自 `Retry-After`；GAP-5）。
+    public let retryAfter: TimeInterval?
+
+    /// 显式可重试覆盖：传输层 / 聚合错误据此标注；nil 时由 statusCode 推导。
+    private let retryableOverride: Bool?
+
+    public init(
+        _ provider: String,
+        _ message: String,
+        statusCode: Int? = nil,
+        retryAfter: TimeInterval? = nil,
+        isRetryable: Bool? = nil
+    ) {
         self.provider = provider
         self.message = message
         self.statusCode = statusCode
+        self.retryAfter = retryAfter
+        retryableOverride = isRetryable
+    }
+
+    /// 是否可重试：408 / 409 / 429 / 5xx 自动识别（第三方 provider 同样适用），
+    /// 传输层错误与聚合错误可用 `isRetryable` 显式覆盖。
+    public var isRetryable: Bool {
+        if let retryableOverride { return retryableOverride }
+        guard let statusCode else { return false }
+        return statusCode == 408 || statusCode == 409 || statusCode == 429
+            || (500...599).contains(statusCode)
+    }
+}
+
+/// 可选重试策略（GAP-5）；`OpenAiConfig.retryPolicy` 为 nil 时不重试。
+public struct RetryPolicy: Sendable, Equatable {
+    /// 含首次请求在内的最大尝试次数（至少 1）。
+    public var maxAttempts: Int
+    /// 首次退避秒数。
+    public var initialDelay: TimeInterval
+    /// 每次失败后的退避倍数。
+    public var multiplier: Double
+    /// 单次等待上限秒数。
+    public var maxDelay: TimeInterval
+    /// 允许重试的状态码。
+    public var retryableStatusCodes: Set<Int>
+    /// 是否优先使用服务端的 `Retry-After`。
+    public var respectRetryAfter: Bool
+
+    public init(
+        maxAttempts: Int = 3,
+        initialDelay: TimeInterval = 1,
+        multiplier: Double = 2,
+        maxDelay: TimeInterval = 30,
+        retryableStatusCodes: Set<Int> = [408, 409, 429, 500, 502, 503, 504],
+        respectRetryAfter: Bool = true
+    ) {
+        self.maxAttempts = maxAttempts
+        self.initialDelay = initialDelay
+        self.multiplier = multiplier
+        self.maxDelay = maxDelay
+        self.retryableStatusCodes = retryableStatusCodes
+        self.respectRetryAfter = respectRetryAfter
+    }
+
+    /// 该错误是否在本策略下可重试。
+    public func allows(_ error: any Error) -> Bool {
+        guard let exception = error as? LlmException, exception.isRetryable else { return false }
+        guard let statusCode = exception.statusCode else { return true }
+        return retryableStatusCodes.contains(statusCode)
+    }
+
+    /// 第 `attempt` 次失败后的等待秒数（attempt 从 1 开始）。
+    public func delay(forAttempt attempt: Int, retryAfter: TimeInterval?) -> TimeInterval {
+        let base: TimeInterval
+        if respectRetryAfter, let retryAfter {
+            base = retryAfter
+        } else {
+            base = initialDelay * pow(multiplier, Double(max(0, attempt - 1)))
+        }
+        return min(max(base, 0), maxDelay)
+    }
+}
+
+/// 重试退避的等待缝（测试注入受控时钟，不依赖真实墙钟）。
+public protocol LlmRetryClock: Sendable {
+    func sleep(seconds: TimeInterval) async throws
+}
+
+/// 生产用等待器：Task.sleep。
+public struct TaskLlmRetryClock: LlmRetryClock {
+    public init() {}
+
+    public func sleep(seconds: TimeInterval) async throws {
+        guard seconds > 0 else {
+            try Task.checkCancellation()
+            return
+        }
+        try await Task.sleep(for: .seconds(seconds))
     }
 }
 

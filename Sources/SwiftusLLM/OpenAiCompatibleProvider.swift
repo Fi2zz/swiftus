@@ -24,6 +24,12 @@ public struct OpenAiConfig: Sendable {
 
     public var timeout: TimeInterval = 60
 
+    /// 可选重试策略；nil 表示不重试（保持默认行为）。
+    public var retryPolicy: RetryPolicy?
+
+    /// 退避等待缝；测试注入受控时钟。
+    public var retryClock: any LlmRetryClock = TaskLlmRetryClock()
+
     public init(name: String, baseUrl: String, model: String) {
         self.name = name
         self.baseUrl = baseUrl
@@ -44,6 +50,8 @@ public final class OpenAiCompatibleProvider: LlmProvider {
     public let apiStyle: LlmApiStyle
     public let userAgent: String
     public let timeout: TimeInterval
+    public let retryPolicy: RetryPolicy?
+    public let retryClock: any LlmRetryClock
 
     /// 当前 API Key；由凭据变更推送就地轮换。
     public private(set) var apiKey: String
@@ -59,6 +67,8 @@ public final class OpenAiCompatibleProvider: LlmProvider {
         apiStyle = config.apiStyle
         userAgent = config.userAgent
         timeout = config.timeout
+        retryPolicy = config.retryPolicy
+        retryClock = config.retryClock
         self.session = session
         apiKey = config.apiKey ?? credentials?.get(config.credentialKey)?.value ?? ""
         watchCredentials(credentials)
@@ -116,25 +126,61 @@ public final class OpenAiCompatibleProvider: LlmProvider {
         _ request: LlmRequest,
         continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation
     ) async {
-        do {
-            try requireKey()
-            let (bytes, response) = try await session.bytes(for: buildUrlRequest(request))
-            let state = StreamState()
-            try await validateResponse(response, bytes: bytes)
-            state.responseHeaders = responseHeaders(from: response)
-            for try await payload in ssePayloads(bytes: bytes) {
-                try Task.checkCancellation()
-                guard let frame = decodeFrame(payload) else { continue }
-                for event in try frameEvents(frame, state: state) {
-                    continuation.yield(event)
+        let emission = StreamEmission()
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                try await streamOnce(request, continuation: continuation, emission: emission)
+                return
+            } catch {
+                // 消费端已取消：不再重试，也不再尝试写 continuation。
+                if Task.isCancelled {
+                    continuation.finish(throwing: CancellationError())
+                    return
+                }
+                let mapped = mapTransportError(error)
+                let canRetry = !emission.value
+                    && attempt < (retryPolicy?.maxAttempts ?? 1)
+                    && retryPolicy?.allows(mapped) == true
+                guard let policy = retryPolicy, canRetry else {
+                    continuation.finish(throwing: mapped)
+                    return
+                }
+                let retryAfter = (mapped as? LlmException)?.retryAfter
+                let delay = policy.delay(forAttempt: attempt, retryAfter: retryAfter)
+                do {
+                    try await retryClock.sleep(seconds: delay)
+                } catch {
+                    continuation.finish(throwing: error)
+                    return
                 }
             }
-            try Task.checkCancellation()
-            continuation.yield(.done(state.terminal(provider: name, model: model)))
-            continuation.finish()
-        } catch {
-            continuation.finish(throwing: mapTransportError(error))
         }
+    }
+
+    /// 单次尝试：打开连接、校验响应、把 SSE 帧转成流式事件。
+    private func streamOnce(
+        _ request: LlmRequest,
+        continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation,
+        emission: StreamEmission
+    ) async throws {
+        try requireKey()
+        let (bytes, response) = try await session.bytes(for: buildUrlRequest(request))
+        let state = StreamState()
+        try await validateResponse(response, bytes: bytes)
+        state.responseHeaders = responseHeaders(from: response)
+        for try await payload in ssePayloads(bytes: bytes) {
+            try Task.checkCancellation()
+            guard let frame = decodeFrame(payload) else { continue }
+            for event in try frameEvents(frame, state: state) {
+                emission.value = true
+                continuation.yield(event)
+            }
+        }
+        try Task.checkCancellation()
+        continuation.yield(.done(state.terminal(provider: name, model: model)))
+        continuation.finish()
     }
 
     private func buildUrlRequest(_ request: LlmRequest) throws -> URLRequest {
@@ -172,7 +218,27 @@ public final class OpenAiCompatibleProvider: LlmProvider {
         }
         guard http.statusCode != 200 else { return }
         let body = try await collectBody(bytes)
-        throw LlmException(name, body, statusCode: http.statusCode)
+        throw LlmException(
+            name,
+            body,
+            statusCode: http.statusCode,
+            retryAfter: parseRetryAfter(http)
+        )
+    }
+
+    /// 解析 `Retry-After`：秒数或 RFC 7231 HTTP 日期（GMT）。
+    private func parseRetryAfter(_ http: HTTPURLResponse) -> TimeInterval? {
+        guard let raw = http.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+        if let seconds = TimeInterval(raw) {
+            return max(0, seconds)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: raw) else { return nil }
+        return max(0, date.timeIntervalSinceNow)
     }
 
     private func collectBody(_ bytes: URLSession.AsyncBytes) async throws -> String {
@@ -196,8 +262,23 @@ public final class OpenAiCompatibleProvider: LlmProvider {
     private func mapTransportError(_ error: any Error) -> any Error {
         guard let urlError = error as? URLError else { return error }
         if urlError.code == .timedOut {
-            return LlmException(name, "请求超时（\(Int(timeout))s）")
+            return LlmException(name, "请求超时（\(Int(timeout))s）", isRetryable: true)
         }
-        return LlmException(name, "网络错误：\(urlError.localizedDescription)")
+        switch urlError.code {
+        case .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+             .cannotFindHost, .dnsLookupFailed, .resourceUnavailable:
+            return LlmException(
+                name,
+                "网络错误：\(urlError.localizedDescription)",
+                isRetryable: true
+            )
+        default:
+            return LlmException(name, "网络错误：\(urlError.localizedDescription)")
+        }
     }
+}
+
+/// 单次尝试内是否已经向消费端产出事件；一旦产出就不再重试。
+private final class StreamEmission {
+    var value = false
 }

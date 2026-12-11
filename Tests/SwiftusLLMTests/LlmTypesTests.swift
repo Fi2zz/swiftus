@@ -41,4 +41,14 @@ struct LlmTypesTests {
         let error = LlmException("ark", "缺少 API Key", statusCode: 401)
         #expect(error.localizedDescription == "缺少 API Key")
     }
+
+    @Test("LlmException 的可重试性由状态码推导，可显式覆盖")
+    func exceptionRetryability() {
+        #expect(LlmException("p", "429", statusCode: 429).isRetryable)
+        #expect(LlmException("p", "503", statusCode: 503).isRetryable)
+        #expect(!LlmException("p", "401", statusCode: 401).isRetryable)
+        #expect(!LlmException("p", "缺少 API Key").isRetryable)
+        #expect(LlmException("p", "网络", isRetryable: true).isRetryable)
+        #expect(!LlmException("p", "聚合", statusCode: 429, isRetryable: false).isRetryable)
+    }
 }

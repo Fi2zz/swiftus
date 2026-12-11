@@ -18,14 +18,16 @@ public final class FallbackLlm: LlmProvider {
 
     public func chat(_ request: LlmRequest) async throws -> LlmResult {
         var errors: [String] = []
+        var rawErrors: [any Error] = []
         for provider in providers {
             do {
                 return try await provider.chat(request)
             } catch {
                 errors.append(describe(error, of: provider))
+                rawErrors.append(error)
             }
         }
-        throw LlmException(name, aggregatedMessage(errors))
+        throw aggregate(errors, rawErrors)
     }
 
     public func chatStream(_ request: LlmRequest) -> AsyncThrowingStream<LlmStreamEvent, Error> {
@@ -45,6 +47,7 @@ public final class FallbackLlm: LlmProvider {
         continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation
     ) async {
         var errors: [String] = []
+        var rawErrors: [any Error] = []
         for provider in providers {
             var emitted = false
             do {
@@ -64,9 +67,26 @@ public final class FallbackLlm: LlmProvider {
                     return
                 }
                 errors.append(describe(error, of: provider))
+                rawErrors.append(error)
             }
         }
-        continuation.finish(throwing: LlmException(name, aggregatedMessage(errors)))
+        continuation.finish(throwing: aggregate(errors, rawErrors))
+    }
+
+    /// 聚合所有失败：保留最后一个 statusCode / Retry-After，并在全部子错误
+    /// 都可重试时把聚合错误标记为可重试（GAP-5）。
+    private func aggregate(_ messages: [String], _ errors: [any Error]) -> LlmException {
+        let last = errors.compactMap { $0 as? LlmException }.last
+        let allRetryable = !errors.isEmpty && errors.allSatisfy {
+            ($0 as? LlmException)?.isRetryable == true
+        }
+        return LlmException(
+            name,
+            aggregatedMessage(messages),
+            statusCode: last?.statusCode,
+            retryAfter: last?.retryAfter,
+            isRetryable: allRetryable
+        )
     }
 
     private func aggregatedMessage(_ errors: [String]) -> String {
