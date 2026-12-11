@@ -291,3 +291,5 @@ Agent Loop 里替模型跑一次「只允许 plan_write」的规划轮：
 - `Reflector` / 路由 existential 均为 `@ContextTreeActor`；`RouteDecision` 为带关联值 enum；
 - AgentLoop.Config 增补 `planning` / `reflector` / `router`；`buildSystemText` 的 `SystemTextInput` 增补计划段（planSection）；
 - `AgentCancel.race` 记录在途工作任务，`cancel()` 时先 `Task.cancel()` 再以 `AgentCancelled` 结束等待；模型请求据此经 `chatStream` 的 `onTermination` 真正关闭底层连接，工具执行也能观察协作式取消。
+- **按请求选项与头（GAP-1）**：`AgentLoop.Config` 增 `requestOptions` / `requestHeaders`，主循环、规划轮与压缩摘要请求都携带；`provideAgentLoop` 透出同名参数，避免推荐装配路径无法配置。`SpawnAgentConfig` / `SpawnAgentTool` 同样透传，子 Agent 复用宿主网关配置。`AgentLoop.Config` 另增 `onToolResult` 观察口，在工具结果回填后回调。
+- **子 Agent 事件与取消（GAP-2）**：`SubAgentEvent`（started / round / textDelta / reasoningDelta / toolResult / finished / failed / cancelled）与 `SubAgentHooks`（`onEvent`，以及带子 Agent id 的 `onStream`）。`SpawnAgentTool.cancel(id:)` / `cancelAll()` 显式取消；`run` 用 `withTaskCancellationHandler` 把外层任务取消级联到子 `AgentCancel`。被取消的 run 返回 `status: "failed"`、`output: "子 Agent 已取消"`，事件以 `.cancelled(id)` 收尾、不再发 `.finished`；`SubAgentResult` 增加 `id`，`jsonValue` 仍保持 `{status, output, rounds, tool_calls}` 四键。

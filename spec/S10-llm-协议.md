@@ -91,3 +91,6 @@
 - `chatStream` 保存生产端 Task，并在流终止（消费端取消 / 提前 break）时 `onTermination` 取消它；SSE 折叠任务同样随流终止而取消，底层 URLSession 请求因此真正关闭。`FallbackLlm.chatStream` 做同样处理并级联取消当前下游流。
 - 超时用 URLRequest `timeoutInterval` 承载（Dart 是对 send 的整段 await 超时；URLSession 的请求超时口径略有差异，暂记，必要时改 Task 竞速）。
 - 凭据变更推送见 S12 注记（broadcast Stream → 域内同步监听列表）。
+- **原始响应出口（GAP-4，Swift 侧扩展）**：`LlmResult` / `LlmStreamDone` 增 `rawResponse: JSONValue?` 与 `responseHeaders: [String: String]?`。`rawResponse` 是各 SSE 帧**顶层字段的浅合并**（同名后帧覆盖），用于保留 `conversation_id` / `suggestions` / `quota` 等业务字段，不累积全部增量；响应头取自 `HTTPURLResponse.allHeaderFields`。两字段默认 nil，不改变既有请求语义。
+- **重试（GAP-5，Swift 侧扩展）**：`OpenAiConfig.retryPolicy`（默认 nil）可启用 `RetryPolicy`；仅在**尚未产出任何流式事件**时重试，已产出增量后错误直接上抛。非 200 响应把 `Retry-After`（秒数或 HTTP 日期）解析进 `LlmException.retryAfter`。`LlmException.isRetryable` 默认按 408 / 409 / 429 / 5xx 推导（第三方 provider 的 429 同样识别），传输层错误可显式覆盖；`FallbackLlm` 聚合保留最后一个 status / Retry-After，并在全部子错误可重试时标记为可重试。退避等待经 `LlmRetryClock` 缝注入。
+- **流式背压（GAP-6，Swift 侧扩展）**：`OpenAiConfig.streamBufferLimit`（默认 nil）非空时让公开 `chatStream` 使用 `.bufferingNewest(n)`；`LlmProvider.chatStreamLossless` 提供无界路径，`streamChatResult` / `chat()` / Agent 累积路径一律走 lossless，保证背压不会让回答缺字。`FallbackLlm` 同样区分公开流与 lossless 流。
